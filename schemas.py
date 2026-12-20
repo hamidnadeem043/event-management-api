@@ -2,7 +2,7 @@
 from datetime import datetime
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import AfterValidator, BaseModel, ConfigDict, EmailStr, Field, StringConstraints
 
 # A string that is trimmed first, then must contain at least 1 character.
 # So "   " (only spaces) is rejected as an empty title.
@@ -33,3 +33,26 @@ class EventResponse(EventBase):
 
     id: int
     created_at: datetime
+
+    # ---------------------------------------------------------------- Registrations
+PersonName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+# EmailStr checks the format; AfterValidator lower-cases it so that
+# "Ali@Acme.com" and "ali@acme.com" count as the same employee.
+NormalizedEmail = Annotated[EmailStr, AfterValidator(str.lower)]
+
+
+class RegistrationCreate(BaseModel):
+    """Request body for POST /events/{id}/registrations."""
+    employee_name: PersonName = Field(..., examples=["Ayesha Khan"])
+    employee_email: NormalizedEmail = Field(..., examples=["ayesha.khan@acme.com"])
+
+
+class RegistrationResponse(BaseModel):
+    """What the API returns for a registration."""
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    event_id: int
+    employee_name: str
+    employee_email: str
+    registered_at: datetime
