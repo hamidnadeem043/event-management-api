@@ -1,12 +1,14 @@
-"""Business logic and database operations for events and registrations."""
+"""Business logic and database operations for events, registrations and users."""
+import asyncio
 from datetime import date, datetime, time, timedelta, timezone
 
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from models import Event, Registration
-from schemas import EventCreate, EventUpdate, RegistrationCreate
+import security
+from models import Event, Registration, User
+from schemas import EventCreate, EventUpdate, RegistrationCreate, UserCreate
 
 
 # ------------------------------------------------------------------ exceptions
@@ -18,6 +20,24 @@ class NotFoundError(Exception):
 class ConflictError(Exception):
 
     """Base class for 'request conflicts with current state' errors (HTTP 409)."""
+
+
+class AuthenticationError(Exception):
+    """Base class for 'who are you?' failures (HTTP 401)."""
+
+
+class InvalidCredentialsError(AuthenticationError):
+    """Wrong username or password (same message for both, on purpose)."""
+
+    def __init__(self):
+        super().__init__("Incorrect username or password")
+
+
+class UsernameTakenError(ConflictError):
+    """A user with this username already exists."""
+
+    def __init__(self, username: str):
+        super().__init__(f"Username '{username}' is already taken")
 
 
 class EventNotFoundError(NotFoundError):
@@ -198,3 +218,39 @@ async def cancel_registration(db: AsyncSession, registration_id: int) -> None:
         raise RegistrationNotFoundError(registration_id)
     await db.delete(registration)
     await db.commit()
+
+    
+
+# ----------------------------------------------------------------------- users
+async def get_user_by_username(db: AsyncSession, username: str) -> User | None:
+    """Return the user with this username, or None."""
+    result = await db.execute(select(User).where(User.username == username))
+    return result.scalar_one_or_none()
+
+
+async def register_user(db: AsyncSession, data: UserCreate) -> User:
+    """Create an account with a hashed password."""
+    if await get_user_by_username(db, data.username) is not None:
+        raise UsernameTakenError(data.username)
+    # bcrypt is deliberately slow (CPU-bound); run it in a thread so the
+    # async server can keep answering other requests meanwhile.
+    hashed = await asyncio.to_thread(security.hash_password, data.password)
+    user = User(username=data.username, hashed_password=hashed)
+    db.add(user)
+    try:
+        await db.commit()
+    except IntegrityError:  # two simultaneous sign-ups with the same name
+        await db.rollback()
+        raise UsernameTakenError(data.username)
+    await db.refresh(user)
+    return user
+
+
+async def login_user(db: AsyncSession, username: str, password: str) -> str:
+    """Check credentials and return a JWT access token."""
+    user = await get_user_by_username(db, username.strip().lower())
+    if user is None or not await asyncio.to_thread(
+        security.verify_password, password, user.hashed_password
+    ):
+        raise InvalidCredentialsError()  # never reveal WHICH part was wrong
+    return security.create_access_token(user.username)
