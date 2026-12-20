@@ -28,15 +28,26 @@ app = FastAPI(
 )
 
 
-@app.exception_handler(services.EventNotFoundError)
-async def event_not_found_handler(request: Request, exc: services.EventNotFoundError):
-    """Translate the service-layer error into an HTTP 404 response."""
+# ----------------------------------------------------------- error handlers
+@app.exception_handler(services.NotFoundError)
+async def not_found_handler(request: Request, exc: services.NotFoundError):
 
+    """Any 'does not exist' error from the service layer becomes HTTP 404."""
     return JSONResponse(status_code=status.HTTP_404_NOT_FOUND, content={"detail": str(exc)})
 
 
-NOT_FOUND = {404: {"description": "Event not found"}}
+@app.exception_handler(services.ConflictError)
+async def conflict_handler(request: Request, exc: services.ConflictError):
+    """Duplicate registration / full event / bad capacity become HTTP 409."""
+    return JSONResponse(status_code=status.HTTP_409_CONFLICT, content={"detail": str(exc)})
 
+
+# Reusable response docs shown in Swagger
+NOT_FOUND = {404: {"description": "Resource not found"}}
+CONFLICT = {409: {"description": "Conflict with current state"}}
+
+
+# ------------------------------------------------------------------- events
 
 @app.post("/events", response_model=schemas.EventResponse,
           status_code=status.HTTP_201_CREATED, tags=["Events"], summary="Create an event")
@@ -48,29 +59,54 @@ async def create_event(data: schemas.EventCreate, db: AsyncSession = Depends(get
 @app.get("/events", response_model=list[schemas.EventResponse],
          tags=["Events"], summary="List all events")
 async def list_events(db: AsyncSession = Depends(get_db)):
-
     """Return every event, soonest first."""
     return await services.list_events(db)
 
 
 @app.get("/events/{event_id}", response_model=schemas.EventResponse,
          tags=["Events"], summary="Get one event", responses=NOT_FOUND)
+
 async def get_event(event_id: int, db: AsyncSession = Depends(get_db)):
     """Return a single event by id."""
     return await services.get_event(db, event_id)
 
 
 @app.put("/events/{event_id}", response_model=schemas.EventResponse,
-         tags=["Events"], summary="Update an event", responses=NOT_FOUND)
+         tags=["Events"], summary="Update an event", responses={**NOT_FOUND, **CONFLICT})
 async def update_event(event_id: int, data: schemas.EventUpdate,
                        db: AsyncSession = Depends(get_db)):
     """Replace an existing event's details."""
-
     return await services.update_event(db, event_id, data)
 
 
 @app.delete("/events/{event_id}", status_code=status.HTTP_204_NO_CONTENT,
             tags=["Events"], summary="Delete an event", responses=NOT_FOUND)
 async def delete_event(event_id: int, db: AsyncSession = Depends(get_db)):
+
     """Delete an event and its registrations."""
     await services.delete_event(db, event_id)
+
+
+# ------------------------------------------------------------ registrations
+@app.post("/events/{event_id}/registrations", response_model=schemas.RegistrationResponse,
+          status_code=status.HTTP_201_CREATED, tags=["Registrations"],
+          summary="Register for an event", responses={**NOT_FOUND, **CONFLICT})
+async def register(event_id: int, data: schemas.RegistrationCreate,
+                   db: AsyncSession = Depends(get_db)):
+    """Register an employee. 404 if no such event; 409 if duplicate or event is full."""
+    return await services.register_for_event(db, event_id, data)
+
+
+@app.get("/events/{event_id}/registrations", response_model=list[schemas.RegistrationResponse],
+         tags=["Registrations"], summary="List an event's registrations", responses=NOT_FOUND)
+
+async def list_registrations(event_id: int, db: AsyncSession = Depends(get_db)):
+    """Return everyone registered for the event."""
+    return await services.list_registrations(db, event_id)
+
+
+@app.delete("/registrations/{registration_id}", status_code=status.HTTP_204_NO_CONTENT,
+            tags=["Registrations"], summary="Cancel a registration", responses=NOT_FOUND)
+async def cancel_registration(registration_id: int, db: AsyncSession = Depends(get_db)):
+    """Cancel a registration by its id."""
+    await services.cancel_registration(db, registration_id)
