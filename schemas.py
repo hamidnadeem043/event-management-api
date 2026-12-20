@@ -2,7 +2,8 @@
 from datetime import datetime
 from typing import Annotated
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, EmailStr, Field, StringConstraints
+from pydantic import (AfterValidator, BaseModel, ConfigDict, EmailStr, Field,
+                      StringConstraints, field_validator)
 
 # A string that is trimmed first, then must contain at least 1 character.
 # So "   " (only spaces) is rejected as an empty title.
@@ -56,3 +57,41 @@ class RegistrationResponse(BaseModel):
     employee_name: str
     employee_email: str
     registered_at: datetime
+
+    
+
+# ------------------------------------------------------------------------ Users
+Username = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=3, max_length=50),
+    AfterValidator(str.lower),  # "Ali" and "ali" are the same account
+]
+
+
+class UserCreate(BaseModel):
+    """Request body for POST /auth/register."""
+    username: Username = Field(..., examples=["ayesha"])
+    password: str = Field(..., min_length=8, max_length=72, examples=["StrongPass123"])
+
+    @field_validator("password")
+    @classmethod
+    def password_fits_bcrypt(cls, value: str) -> str:
+        """bcrypt only reads the first 72 BYTES, so reject anything longer."""
+        if len(value.encode("utf-8")) > 72:
+            raise ValueError("Password is too long (max 72 bytes)")
+        return value
+
+
+class UserResponse(BaseModel):
+    """A user as returned by the API. The password hash is never included."""
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    username: str
+
+
+
+class Token(BaseModel):
+    """Response of POST /auth/login."""
+    access_token: str
+    token_type: str = "bearer"
