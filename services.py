@@ -1,4 +1,6 @@
 """Business logic and database operations for events and registrations."""
+from datetime import date, datetime, time, timedelta, timezone
+
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -66,9 +68,34 @@ async def create_event(db: AsyncSession, data: EventCreate) -> Event:
 
 
 
-async def list_events(db: AsyncSession) -> list[Event]:
-    """Return all events, soonest first."""
-    result = await db.execute(select(Event).order_by(Event.event_date))
+async def list_events(
+    db: AsyncSession,
+    skip: int = 0,
+    limit: int = 10,
+    title: str | None = None,
+    event_date: date | None = None,
+) -> list[Event]:
+    """Return events, soonest first, with optional filters and pagination.
+
+    title      -- case-insensitive "contains" match (e.g. "python" finds "Python Workshop")
+    event_date -- only events happening on this calendar day (UTC)
+    skip/limit -- pagination: skip N rows, then return at most `limit` rows
+    """
+    query = select(Event)
+    if title:
+        # autoescape=True makes "%" and "_" in the search text match literally
+
+        query = query.where(Event.title.icontains(title, autoescape=True))
+    if event_date:
+        # A day is the half-open range [00:00, next day 00:00) in UTC.
+        day_start = datetime.combine(event_date, time.min, tzinfo=timezone.utc)
+        query = query.where(
+            Event.event_date >= day_start,
+            Event.event_date < day_start + timedelta(days=1),
+        )
+    # id is a tie-breaker so pages never overlap when two events share a date
+    query = query.order_by(Event.event_date, Event.id).offset(skip).limit(limit)
+    result = await db.execute(query)
     return list(result.scalars().all())
 
 
@@ -149,12 +176,17 @@ async def register_for_event(
     return registration
 
 
-async def list_registrations(db: AsyncSession, event_id: int) -> list[Registration]:
-
-    """All registrations of an event (404 if the event does not exist)."""
+async def list_registrations(
+    db: AsyncSession, event_id: int, skip: int = 0, limit: int = 10
+) -> list[Registration]:
+    """Registrations of an event, paginated (404 if the event does not exist)."""
     await get_event(db, event_id)
     result = await db.execute(
-        select(Registration).where(Registration.event_id == event_id).order_by(Registration.id)
+        select(Registration)
+        .where(Registration.event_id == event_id)
+        .order_by(Registration.id)
+        .offset(skip)
+        .limit(limit)
     )
     return list(result.scalars().all())
 
