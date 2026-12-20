@@ -1,0 +1,76 @@
+"""API endpoints and application entry point."""
+from contextlib import asynccontextmanager
+
+from fastapi import Depends, FastAPI, Request, status
+from fastapi.responses import JSONResponse
+from sqlalchemy.ext.asyncio import AsyncSession
+
+import models  # noqa: F401  (importing registers the tables on Base.metadata)
+import schemas
+import services
+from db import Base, engine, get_db
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """On startup, create any missing tables."""
+
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    yield
+
+
+app = FastAPI(
+    title="Corporate Event Management API",
+    description="Internal event system for Acme Corp.",
+    version="1.0.0",
+    lifespan=lifespan,
+)
+
+
+@app.exception_handler(services.EventNotFoundError)
+async def event_not_found_handler(request: Request, exc: services.EventNotFoundError):
+    """Translate the service-layer error into an HTTP 404 response."""
+
+    return JSONResponse(status_code=status.HTTP_404_NOT_FOUND, content={"detail": str(exc)})
+
+
+NOT_FOUND = {404: {"description": "Event not found"}}
+
+
+@app.post("/events", response_model=schemas.EventResponse,
+          status_code=status.HTTP_201_CREATED, tags=["Events"], summary="Create an event")
+async def create_event(data: schemas.EventCreate, db: AsyncSession = Depends(get_db)):
+    """Create a new event."""
+    return await services.create_event(db, data)
+
+
+@app.get("/events", response_model=list[schemas.EventResponse],
+         tags=["Events"], summary="List all events")
+async def list_events(db: AsyncSession = Depends(get_db)):
+
+    """Return every event, soonest first."""
+    return await services.list_events(db)
+
+
+@app.get("/events/{event_id}", response_model=schemas.EventResponse,
+         tags=["Events"], summary="Get one event", responses=NOT_FOUND)
+async def get_event(event_id: int, db: AsyncSession = Depends(get_db)):
+    """Return a single event by id."""
+    return await services.get_event(db, event_id)
+
+
+@app.put("/events/{event_id}", response_model=schemas.EventResponse,
+         tags=["Events"], summary="Update an event", responses=NOT_FOUND)
+async def update_event(event_id: int, data: schemas.EventUpdate,
+                       db: AsyncSession = Depends(get_db)):
+    """Replace an existing event's details."""
+
+    return await services.update_event(db, event_id, data)
+
+
+@app.delete("/events/{event_id}", status_code=status.HTTP_204_NO_CONTENT,
+            tags=["Events"], summary="Delete an event", responses=NOT_FOUND)
+async def delete_event(event_id: int, db: AsyncSession = Depends(get_db)):
+    """Delete an event and its registrations."""
+    await services.delete_event(db, event_id)
